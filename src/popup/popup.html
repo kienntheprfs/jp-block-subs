@@ -13,7 +13,7 @@
         <img src="../../assets/icon32.png" alt="Logo" class="logo" />
         <div>
           <h1>JP Block Subs</h1>
-          <span class="subtitle">Phụ đề Nhật–Việt nguyên khối</span>
+          <span class="subtitle">Phụ đề Nhật–Việt nguyên khối (Light DOM)</span>
         </div>
       </div>
       <label class="switch" title="Bật/Tắt extension trên tab này">
@@ -57,34 +57,99 @@
         <input id="fileInput" type="file" accept=".srt,.vtt,.ass,.ssa,.json,.xml" hidden />
       </label>
 
+      <div class="asr-panel">
+        <div class="asr-header">
+          <span class="label">Model ASR (WebGPU / API / Local)</span>
+          <span id="asrStatusBadge" class="badge neutral">Chưa tải</span>
+        </div>
+        <select id="asrEngine" class="select-input">
+          <option value="webgpu-kotoba-v2.2">Kotoba-Whisper v2.2 (WebGPU — Chuẩn Nhật)</option>
+          <option value="webgpu-whisper-large-v3-turbo">Whisper Large v3 Turbo (WebGPU — Đa ngôn ngữ)</option>
+          <option value="webgpu-whisper-small">Whisper Small (WebGPU/WASM — Cân bằng)</option>
+          <option value="webgpu-whisper-base">Whisper Base (WebGPU/WASM — Nhanh/Nhẹ)</option>
+          <option value="wasm-reazonspeech-k2-v2">ReazonSpeech K2 v2 (sherpa-onnx WASM + Silero VAD)</option>
+          <option value="groq-whisper-turbo">Groq Whisper v3 Turbo (API miễn phí)</option>
+          <option value="companion-local">Companion Server (FastAPI local)</option>
+        </select>
+        <div class="btn-grid">
+          <button id="btnStartTabAsr" type="button" class="btn accent">Nghe tab (Realtime)</button>
+          <button id="btnStopTabAsr" type="button" class="btn secondary">Dừng nghe tab</button>
+        </div>
+        <div class="btn-grid">
+          <button id="btnPreloadModel" type="button" class="btn secondary">Tải trước model</button>
+          <button id="btnClearModel" type="button" class="btn danger">Xóa cache model</button>
+        </div>
+        <div class="asr-progress-bar" aria-hidden="true">
+          <div id="asrProgressFill" class="asr-progress-fill"></div>
+        </div>
+        <div id="asrModelStateLine" class="asr-model-state-line">Model: Chưa tải</div>
+        <div id="asrProgressText" class="asr-progress-text">Sẵn sàng chọn model.</div>
+      </div>
+
       <div class="btn-grid">
-        <button id="btnCompanion" type="button" class="btn accent">Pre-load (ASR)</button>
+        <button id="btnCompanion" type="button" class="btn secondary">Pre-load (Server)</button>
         <button id="btnRetry" type="button" class="btn secondary">Thử dịch lại</button>
       </div>
     </section>
 
     <details class="settings">
-      <summary>Cài đặt API dịch &amp; Companion Server</summary>
+      <summary>Cài đặt dịch, Furigana &amp; Giao diện</summary>
       <div class="settings-body">
         <label>
           <span>OpenAI-compatible Base URL</span>
           <input id="apiBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
         </label>
         <label>
-          <span>API Key (placeholder)</span>
+          <span>API Key (dịch thuật)</span>
           <input id="apiKey" type="password" placeholder="YOUR_API_KEY_HERE" />
         </label>
         <label>
-          <span>Model</span>
+          <span>Model dịch</span>
           <input id="modelName" type="text" placeholder="gpt-4o-mini" />
+        </label>
+        <label>
+          <span>Groq API Key (tùy chọn cho ASR cloud)</span>
+          <input id="groqApiKey" type="password" placeholder="gsk_..." />
         </label>
         <label>
           <span>Companion Server URL</span>
           <input id="companionUrl" type="text" placeholder="http://127.0.0.1:8000" />
         </label>
         <label>
-          <span>Lead-time hiện sớm (giây)</span>
-          <input id="leadTimeSec" type="number" step="0.05" min="0" max="2" />
+          <span>Furigana</span>
+          <select id="furiganaMode" class="select-input">
+            <option value="off">Tắt</option>
+            <option value="always">Luôn hiện (khi có thẻ &lt;ruby&gt;)</option>
+            <option value="hover">Chỉ hiện khi di chuột vào câu</option>
+          </select>
+        </label>
+        <div class="btn-grid">
+          <label>
+            <span>Lead-time (giây)</span>
+            <input id="leadTimeSec" type="number" step="0.05" min="0" max="2" />
+          </label>
+          <label>
+            <span>Vị trí đáy (px)</span>
+            <input id="bottomOffsetPx" type="number" step="4" min="16" max="240" />
+          </label>
+        </div>
+        <div class="btn-grid">
+          <label>
+            <span>Cỡ chữ Nhật (px)</span>
+            <input id="jpFontSize" type="number" step="1" min="14" max="42" />
+          </label>
+          <label>
+            <span>Cỡ chữ Việt (px)</span>
+            <input id="viFontSize" type="number" step="1" min="12" max="32" />
+          </label>
+        </div>
+        <label>
+          <span>Độ mờ nền (0.1 – 1.0)</span>
+          <input id="bgOpacity" type="number" step="0.05" min="0.1" max="1" />
+        </label>
+        <label class="checkbox-row">
+          <input id="hoverPause" type="checkbox" />
+          <span>Tự tạm dừng khi di chuột vào câu Nhật (tra từ)</span>
         </label>
         <label class="checkbox-row">
           <input id="enableFallbackMock" type="checkbox" />
@@ -92,7 +157,7 @@
         </label>
         <div class="btn-grid">
           <button id="btnSaveSettings" type="button" class="btn primary">Lưu cài đặt</button>
-          <button id="btnClearCache" type="button" class="btn danger">Xóa cache</button>
+          <button id="btnClearCache" type="button" class="btn danger">Xóa cache dịch</button>
         </div>
       </div>
     </details>
@@ -100,7 +165,7 @@
     <div id="messageBar" class="message hidden"></div>
 
     <footer class="footer">
-      <span>Phím tắt: ←/→ ±5s · J/L ±10s · A/S/D Câu · R Lặp · V Việt · T List</span>
+      <span>Phím tắt: ←/→ ±5s · J/L ±10s · A/S/D Câu · R Lặp · F Furi · V Việt · T List</span>
     </footer>
   </div>
 

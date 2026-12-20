@@ -1,16 +1,21 @@
 {
   "manifest_version": 3,
   "name": "JP Block Subs — Phụ đề Nhật-Việt nguyên khối",
-  "version": "1.0.0",
-  "description": "Hiển thị phụ đề tiếng Nhật + tiếng Việt tĩnh nguyên khối 2-3 dòng trên mọi trang video, dịch trước theo ngữ cảnh, đồng bộ rVFC và tua 5s/10s mượt mà.",
+  "version": "1.1.0",
+  "description": "Hiển thị phụ đề tiếng Nhật + tiếng Việt tĩnh nguyên khối 2-3 dòng trên mọi trang video, WebGPU ASR switch model, tương thích từ điển ngoài (Light DOM), Furigana và tua 5s/10s mượt mà.",
   "permissions": [
     "storage",
     "activeTab",
-    "tabs"
+    "tabs",
+    "offscreen",
+    "tabCapture"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "background": {
     "service_worker": "src/background/service-worker.js",
     "type": "module"

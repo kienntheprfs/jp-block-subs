@@ -8,20 +8,30 @@
     enabled: true,
     showVi: true,
     showSidebar: false,
+    useShadowDom: false, // Default Light DOM so Yomitan/10ten/Mazii/Rikaikun work natively
+    hoverPause: true,
+    furiganaMode: "off", // "off" | "always" | "hover"
+    jpFontSize: 22,
+    viFontSize: 16,
+    bgOpacity: 0.8,
+    bottomOffsetPx: 64,
     offsetSec: 0,
     leadTimeSec: 0.35,
+    modelName: "gpt-4o-mini",
     video: null,
+    rawCues: [],
     blocks: [],
     activeIndex: -1,
     loopBlockId: null,
     videoKey: null,
     sourceLabel: "Chưa có phụ đề",
     lastMediaUrl: "",
+    pausedByHover: false,
     translatorStatus: { state: "idle", translated: 0, total: 0 },
   };
 
   let hostEl = null;
-  let shadowRoot = null;
+  let rootNode = null; // hostEl (Light DOM) or ShadowRoot
   let els = {};
   let toastTimer = null;
 
@@ -33,6 +43,20 @@
     const mm = m % 60;
     if (h > 0) return `${h}:${String(mm).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
     return `${String(mm).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function formatSrtTime(sec) {
+    const totalMs = Math.max(0, Math.round((sec || 0) * 1000));
+    const h = Math.floor(totalMs / 3600000);
+    const m = Math.floor((totalMs % 3600000) / 60000);
+    const s = Math.floor((totalMs % 60000) / 1000);
+    const ms = totalMs % 1000;
+    return (
+      `${String(h).padStart(2, "0")}:` +
+      `${String(m).padStart(2, "0")}:` +
+      `${String(s).padStart(2, "0")},` +
+      `${String(ms).padStart(3, "0")}`
+    );
   }
 
   function sendRuntimeMessage(msg) {
@@ -61,14 +85,20 @@
       if (!res || !res.ok) {
         throw new Error((res && res.error) || "Lỗi dịch từ background");
       }
-      return res.translations;
+      return {
+        translations: res.translations,
+        mode: res.mode || "openai-compatible",
+        modelName: res.modelName || state.modelName,
+      };
     },
-    (blockId, viText) => {
+    (blockId, viText, meta) => {
       if (state.blocks[blockId]) {
         state.blocks[blockId].viText = viText;
       }
-      if (state.videoKey) {
-        ns.db.saveTranslation(state.videoKey, blockId, viText, "configured");
+      const mode = meta && meta.mode;
+      const model = (meta && meta.modelName) || state.modelName;
+      if (state.videoKey && mode !== "placeholder") {
+        ns.db.saveTranslation(state.videoKey, blockId, viText, model);
       }
       if (blockId === state.activeIndex) {
         renderActiveBlock();
@@ -102,19 +132,42 @@
     }, 1800);
   }
 
+  function applyStyleVars() {
+    if (!hostEl) return;
+    hostEl.style.setProperty("--jbs-jp-size", `${state.jpFontSize}px`);
+    hostEl.style.setProperty("--jbs-vi-size", `${state.viFontSize}px`);
+    hostEl.style.setProperty("--jbs-bg-opacity", String(state.bgOpacity));
+    hostEl.style.setProperty("--jbs-bottom-offset", `${state.bottomOffsetPx}px`);
+  }
+
+  function injectLightDomStylesheet() {
+    const styleId = "jp-block-subs-stylesheet";
+    if (document.getElementById(styleId)) return;
+    const link = document.createElement("link");
+    link.id = styleId;
+    link.rel = "stylesheet";
+    link.href = chrome.runtime.getURL("src/content/overlay.css");
+    (document.head || document.documentElement).appendChild(link);
+  }
+
   function ensureUI() {
     if (hostEl) return;
 
     hostEl = document.createElement("div");
     hostEl.id = "jp-block-subs-host";
-    hostEl.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:2147483640;";
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    applyStyleVars();
 
-    const cssUrl = chrome.runtime.getURL("src/content/overlay.css");
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = cssUrl;
-    shadowRoot.appendChild(link);
+    if (state.useShadowDom) {
+      const shadow = hostEl.attachShadow({ mode: "open" });
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = chrome.runtime.getURL("src/content/overlay.css");
+      shadow.appendChild(link);
+      rootNode = shadow;
+    } else {
+      injectLightDomStylesheet();
+      rootNode = hostEl;
+    }
 
     const layer = document.createElement("div");
     layer.className = "jp-sub-layer";
@@ -124,13 +177,16 @@
       <aside class="jp-sidebar hidden">
         <div class="jp-sidebar-header">
           <span class="jp-sidebar-title">Transcript (0)</span>
-          <button type="button" data-action="close-sidebar" title="Đóng (T)">✕</button>
+          <div class="jp-sidebar-actions">
+            <button type="button" data-action="export-srt" title="Xuất file .srt song ngữ">Export .srt</button>
+            <button type="button" data-action="close-sidebar" title="Đóng (T)">✕</button>
+          </div>
         </div>
         <div class="jp-sidebar-list"></div>
       </aside>
       <div class="jp-sub-card hidden">
-        <div class="jp-line"></div>
-        <div class="vi-line"></div>
+        <div class="jp-line" lang="ja"></div>
+        <div class="vi-line" lang="vi"></div>
         <div class="jp-sub-controls">
           <button type="button" data-action="seek" data-delta="-10" title="Tua lùi 10s (J / Shift+←)">-10s</button>
           <button type="button" data-action="seek" data-delta="-5" title="Tua lùi 5s (←)">-5s</button>
@@ -140,6 +196,7 @@
           <button type="button" data-action="loop" title="Lặp câu (R)">Loop</button>
           <button type="button" data-action="seek" data-delta="5" title="Tua tới 5s (→)">+5s</button>
           <button type="button" data-action="seek" data-delta="10" title="Tua tới 10s (L / Shift+→)">+10s</button>
+          <button type="button" data-action="toggle-furi" title="Bật/tắt Furigana (F)">FG</button>
           <button type="button" data-action="toggle-vi" title="Ẩn/hiện tiếng Việt (V)">VI</button>
           <button type="button" data-action="toggle-sidebar" title="Transcript (T)">List</button>
           <button type="button" data-action="offset" data-delta="-0.5" title="Sớm hơn 0.5s">−0.5s</button>
@@ -148,7 +205,7 @@
         </div>
       </div>
     `;
-    shadowRoot.appendChild(layer);
+    rootNode.appendChild(layer);
 
     els = {
       layer,
@@ -162,8 +219,21 @@
       viLine: layer.querySelector(".vi-line"),
       loopBtn: layer.querySelector('[data-action="loop"]'),
       viBtn: layer.querySelector('[data-action="toggle-vi"]'),
+      furiBtn: layer.querySelector('[data-action="toggle-furi"]'),
       badge: layer.querySelector(".prefetch-badge"),
     };
+
+    // Hover-to-pause on Japanese line so external dictionary lookup is effortless
+    els.jpLine.addEventListener("mouseenter", () => {
+      if (!state.hoverPause || !state.video || state.video.paused) return;
+      state.pausedByHover = true;
+      state.video.pause();
+    });
+    els.jpLine.addEventListener("mouseleave", () => {
+      if (!state.pausedByHover || !state.video) return;
+      state.pausedByHover = false;
+      state.video.play().catch(() => {});
+    });
 
     layer.addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-action]");
@@ -176,8 +246,10 @@
       else if (action === "jump") jumpBlock(parseInt(btn.dataset.offset, 10));
       else if (action === "loop") toggleLoop();
       else if (action === "toggle-vi") toggleVi();
+      else if (action === "toggle-furi") cycleFurigana();
       else if (action === "toggle-sidebar") toggleSidebar();
       else if (action === "close-sidebar") setSidebar(false);
+      else if (action === "export-srt") exportBilingualSrt();
       else if (action === "offset") adjustOffset(parseFloat(btn.dataset.delta));
     });
   }
@@ -232,6 +304,20 @@
     showToast(state.showVi ? "Hiện phụ đề Việt" : "Ẩn phụ đề Việt");
   }
 
+  function cycleFurigana() {
+    const order = ["off", "always", "hover"];
+    const nextIdx = (order.indexOf(state.furiganaMode) + 1) % order.length;
+    state.furiganaMode = order[nextIdx];
+    chrome.storage.local.set({ furiganaMode: state.furiganaMode });
+    renderActiveBlock();
+    const labels = {
+      off: "Furigana: Tắt",
+      always: "Furigana: Luôn hiện (cần <ruby>)",
+      hover: "Furigana: Hiện khi di chuột",
+    };
+    showToast(labels[state.furiganaMode]);
+  }
+
   function setSidebar(open) {
     state.showSidebar = Boolean(open);
     if (els.sidebar) {
@@ -247,6 +333,28 @@
     state.offsetSec = Math.round((state.offsetSec + delta) * 10) / 10;
     syncCtrl.setOffset(state.offsetSec);
     showToast(`Offset: ${state.offsetSec >= 0 ? "+" : ""}${state.offsetSec.toFixed(1)}s`);
+  }
+
+  function exportBilingualSrt() {
+    if (!state.blocks.length) {
+      showToast("Chưa có phụ đề để xuất");
+      return;
+    }
+    const lines = state.blocks.map((b, i) => {
+      const vi = b.viText || translator.getTranslation(b.id) || "";
+      const text = vi ? `${b.jpText}\n${vi}` : b.jpText;
+      return `${i + 1}\n${formatSrtTime(b.startTime)} --> ${formatSrtTime(b.endTime)}\n${text}\n`;
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `jp-block-subs-${Date.now()}.srt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Đã xuất ${state.blocks.length} câu (.srt)`);
   }
 
   function updateBadge() {
@@ -278,6 +386,7 @@
 
     els.card.classList.remove("hidden");
     els.jpLine.textContent = block.jpText;
+    els.jpLine.classList.toggle("furi-hover", state.furiganaMode === "hover");
 
     if (state.showVi) {
       els.viLine.style.display = "block";
@@ -294,6 +403,7 @@
     }
 
     if (els.viBtn) els.viBtn.classList.toggle("active", state.showVi);
+    if (els.furiBtn) els.furiBtn.classList.toggle("active", state.furiganaMode !== "off");
     if (els.loopBtn) els.loopBtn.classList.toggle("active", state.loopBlockId === block.id);
     updateBadge();
   }
@@ -313,8 +423,8 @@
           <span>#${b.id + 1} · ${formatTime(b.startTime)}</span>
           <span class="jp-status-dot ${b.viText ? "ready" : ""}"></span>
         </div>
-        <div class="jp-item-jp"></div>
-        <div class="jp-item-vi"></div>
+        <div class="jp-item-jp" lang="ja"></div>
+        <div class="jp-item-vi" lang="vi"></div>
       `;
       item.querySelector(".jp-item-jp").textContent = b.jpText;
       item.querySelector(".jp-item-vi").textContent = b.viText || "";
@@ -354,8 +464,9 @@
     }
   }
 
-  async function applyRawCues(rawCues, sourceLabel) {
+  async function applyRawCues(rawCues, sourceLabel, preserveExistingTranslations = false) {
     if (!Array.isArray(rawCues) || rawCues.length === 0) return false;
+    state.rawCues = rawCues.slice();
     const blocks = ns.merger.mergeIntoSentenceBlocks(rawCues, {
       leadTimeSec: state.leadTimeSec,
     });
@@ -363,13 +474,26 @@
 
     const fingerprint = `${location.hostname}${location.pathname}|${blocks.length}|${blocks[0].jpText.slice(0, 20)}`;
     const videoKey = await ns.db.hashText(fingerprint);
-    const cached = await ns.db.loadVideoTranslations(videoKey);
+    const cached = await ns.db.loadVideoTranslations(videoKey, state.modelName);
 
-    blocks.forEach((b) => {
-      if (cached.has(b.id)) {
-        b.viText = cached.get(b.id);
-      }
-    });
+    if (preserveExistingTranslations && state.blocks.length > 0) {
+      const byText = new Map();
+      state.blocks.forEach((b) => {
+        const vi = b.viText || translator.getTranslation(b.id);
+        if (vi) byText.set(b.jpText, vi);
+      });
+      blocks.forEach((b) => {
+        if (cached.has(b.id)) b.viText = cached.get(b.id);
+        else if (byText.has(b.jpText)) {
+          b.viText = byText.get(b.jpText);
+          cached.set(b.id, b.viText);
+        }
+      });
+    } else {
+      blocks.forEach((b) => {
+        if (cached.has(b.id)) b.viText = cached.get(b.id);
+      });
+    }
 
     state.videoKey = videoKey;
     state.blocks = blocks;
@@ -380,8 +504,21 @@
     translator.setBlocks(blocks, cached);
     renderSidebar();
     renderActiveBlock();
-    showToast(`Đã nạp ${blocks.length} câu (${sourceLabel})`);
+    if (!preserveExistingTranslations) {
+      showToast(`Đã nạp ${blocks.length} câu (${sourceLabel})`);
+    }
     return true;
+  }
+
+  async function appendRawCues(newCues, sourceLabel) {
+    if (!Array.isArray(newCues) || newCues.length === 0) return false;
+    const merged = state.rawCues.concat(newCues);
+    return applyRawCues(merged, sourceLabel || state.sourceLabel, true);
+  }
+
+  function remergeWithLeadTime() {
+    if (state.rawCues.length === 0) return;
+    applyRawCues(state.rawCues, state.sourceLabel, true);
   }
 
   function scanTextTracks(video) {
@@ -403,7 +540,6 @@
     }
   }
 
-  // Receive intercepted subtitles from MAIN world
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source !== "JP_BLOCK_SUBS_INTERCEPTOR") return;
@@ -419,7 +555,6 @@
     }
   });
 
-  // Global keyboard shortcuts
   window.addEventListener(
     "keydown",
     (e) => {
@@ -441,6 +576,7 @@
       else if (key === "d") jumpBlock(1);
       else if (key === "r") toggleLoop();
       else if (key === "v") toggleVi();
+      else if (key === "f") cycleFurigana();
       else if (key === "t") toggleSidebar();
       else handled = false;
 
@@ -452,7 +588,6 @@
     true
   );
 
-  // Drag & Drop .srt / .vtt / .ass onto page
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes("Files")) return;
@@ -486,13 +621,13 @@
     reader.readAsText(file, "utf-8");
   });
 
-  // Listen for popup commands
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return false;
 
     if (msg.type === "GET_STATUS") {
       sendResponse({
         hasVideo: Boolean(state.video),
+        videoCurrentTime: Number(state.video?.currentTime) || 0,
         blockCount: state.blocks.length,
         translatedCount: translator.getTranslatedCount(),
         sourceLabel: state.sourceLabel,
@@ -500,6 +635,8 @@
         showVi: state.showVi,
         showSidebar: state.showSidebar,
         offsetSec: state.offsetSec,
+        furiganaMode: state.furiganaMode,
+        hoverPause: state.hoverPause,
         lastMediaUrl: state.lastMediaUrl,
         translatorStatus: state.translatorStatus,
       });
@@ -547,8 +684,15 @@
     }
 
     if (msg.type === "LOAD_COMPANION_CUES") {
-      applyRawCues(msg.cues || [], "Companion ASR").then((ok) => {
+      applyRawCues(msg.cues || [], msg.sourceLabel || "Companion ASR").then((ok) => {
         sendResponse({ ok, count: (msg.cues || []).length });
+      });
+      return true;
+    }
+
+    if (msg.type === "APPEND_ASR_CUES") {
+      appendRawCues(msg.cues || [], msg.sourceLabel || "Realtime ASR").then((ok) => {
+        sendResponse({ ok, count: state.blocks.length });
       });
       return true;
     }
@@ -570,12 +714,33 @@
     return false;
   });
 
-  // Load saved preferences and watch for videos
-  chrome.storage.local.get(["enabled", "showVi", "leadTimeSec"], (cfg) => {
-    if (typeof cfg.enabled === "boolean") state.enabled = cfg.enabled;
-    if (typeof cfg.showVi === "boolean") state.showVi = cfg.showVi;
-    if (typeof cfg.leadTimeSec === "number") state.leadTimeSec = cfg.leadTimeSec;
-  });
+  chrome.storage.local.get(
+    [
+      "enabled",
+      "showVi",
+      "leadTimeSec",
+      "modelName",
+      "hoverPause",
+      "furiganaMode",
+      "jpFontSize",
+      "viFontSize",
+      "bgOpacity",
+      "bottomOffsetPx",
+    ],
+    (cfg) => {
+      if (typeof cfg.enabled === "boolean") state.enabled = cfg.enabled;
+      if (typeof cfg.showVi === "boolean") state.showVi = cfg.showVi;
+      if (typeof cfg.leadTimeSec === "number") state.leadTimeSec = cfg.leadTimeSec;
+      if (typeof cfg.modelName === "string") state.modelName = cfg.modelName;
+      if (typeof cfg.hoverPause === "boolean") state.hoverPause = cfg.hoverPause;
+      if (typeof cfg.furiganaMode === "string") state.furiganaMode = cfg.furiganaMode;
+      if (typeof cfg.jpFontSize === "number") state.jpFontSize = cfg.jpFontSize;
+      if (typeof cfg.viFontSize === "number") state.viFontSize = cfg.viFontSize;
+      if (typeof cfg.bgOpacity === "number") state.bgOpacity = cfg.bgOpacity;
+      if (typeof cfg.bottomOffsetPx === "number") state.bottomOffsetPx = cfg.bottomOffsetPx;
+      applyStyleVars();
+    }
+  );
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
@@ -583,9 +748,25 @@
       state.enabled = Boolean(changes.enabled.newValue);
       renderActiveBlock();
     }
+    if (changes.modelName && typeof changes.modelName.newValue === "string") {
+      state.modelName = changes.modelName.newValue;
+    }
+    if (changes.hoverPause) {
+      state.hoverPause = Boolean(changes.hoverPause.newValue);
+    }
+    if (changes.furiganaMode && typeof changes.furiganaMode.newValue === "string") {
+      state.furiganaMode = changes.furiganaMode.newValue;
+      renderActiveBlock();
+    }
     if (changes.leadTimeSec && typeof changes.leadTimeSec.newValue === "number") {
       state.leadTimeSec = changes.leadTimeSec.newValue;
+      remergeWithLeadTime();
     }
+    if (changes.jpFontSize) state.jpFontSize = Number(changes.jpFontSize.newValue) || 22;
+    if (changes.viFontSize) state.viFontSize = Number(changes.viFontSize.newValue) || 16;
+    if (changes.bgOpacity) state.bgOpacity = Number(changes.bgOpacity.newValue) || 0.8;
+    if (changes.bottomOffsetPx) state.bottomOffsetPx = Number(changes.bottomOffsetPx.newValue) || 64;
+    applyStyleVars();
   });
 
   ns.videoFinder.watchVideos((video, isFullscreenChange) => {

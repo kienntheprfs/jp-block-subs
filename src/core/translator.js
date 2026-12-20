@@ -13,7 +13,7 @@
       this.isRunning = false;
       this.generation = 0;
       this.batchSize = 8;
-      this.prefetchAhead = 32; // Dịch sẵn tối thiểu ~3-4 phút phía trước
+      this.prefetchAhead = 32;
       this.pausedOnError = false;
     }
 
@@ -62,11 +62,9 @@
       const end = Math.min(this.blocks.length, this.anchorIndex + this.prefetchAhead);
       const ids = [];
 
-      // Ưu tiên 1: ngay từ vị trí đang xem trở đi
       for (let i = this.anchorIndex; i < end && ids.length < this.batchSize; i++) {
         if (!this.cache.has(i) && !this.inFlight.has(i)) ids.push(i);
       }
-      // Nếu trước mặt đã dịch hết thì dịch lấp dần phần còn lại
       if (ids.length === 0) {
         for (let i = 0; i < this.blocks.length && ids.length < this.batchSize; i++) {
           if (!this.cache.has(i) && !this.inFlight.has(i)) ids.push(i);
@@ -102,18 +100,22 @@
           });
 
           try {
-            const translated = await this.translateBatch({ contextLines, targetLines });
+            const result = await this.translateBatch({ contextLines, targetLines });
             if (this.generation !== myGen) break;
 
-            if (!Array.isArray(translated)) {
+            const translations = Array.isArray(result) ? result : result && result.translations;
+            const mode = Array.isArray(result) ? "openai-compatible" : (result && result.mode) || "openai-compatible";
+            const modelName = Array.isArray(result) ? "configured" : (result && result.modelName) || "configured";
+
+            if (!Array.isArray(translations)) {
               throw new Error("Invalid translation response format");
             }
 
             ids.forEach((id, idx) => {
-              const vi = typeof translated[idx] === "string" ? translated[idx].trim() : "";
+              const vi = typeof translations[idx] === "string" ? translations[idx].trim() : "";
               if (vi) {
                 this.cache.set(id, vi);
-                this.onUpdate(id, vi);
+                this.onUpdate(id, vi, { mode, modelName });
               }
             });
           } catch (err) {

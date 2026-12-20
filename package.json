@@ -1,0 +1,16 @@
+{
+  "name": "jp-block-subs",
+  "version": "1.0.0",
+  "description": "Extension hiển thị phụ đề **tiếng Nhật + tiếng Việt tĩnh nguyên khối 2–3 dòng** trên mọi trang web có `<video>`, tự gộp câu trọn nghĩa theo dấu câu Nhật, đồng bộ chính xác bằng `requestVideoFrameCallback` + Binary Search, và hỗ trợ dịch trước (batch pre-fetch) có ngữ cảnh cùng bộ nhớ đệm `IndexedDB`.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.2"
+  }
+}

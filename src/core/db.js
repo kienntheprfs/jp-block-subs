@@ -1,7 +1,7 @@
 (function (ns) {
   "use strict";
 
-  const DB_NAME = "jp_block_subs_cache_v1";
+  const DB_NAME = "jp_block_subs_cache_v2";
   const STORE_NAME = "translations";
   let dbPromise = null;
 
@@ -13,7 +13,7 @@
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           const store = db.createObjectStore(STORE_NAME, { keyPath: "key" });
-          store.createIndex("videoKey", "videoKey", { unique: false });
+          store.createIndex("videoModelKey", "videoModelKey", { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -39,16 +39,22 @@
     }
   }
 
-  async function loadVideoTranslations(videoKey) {
+  function makeVideoModelKey(videoKey, modelName) {
+    const safeModel = String(modelName || "default").trim() || "default";
+    return `${videoKey}::${safeModel}`;
+  }
+
+  async function loadVideoTranslations(videoKey, modelName) {
     const map = new Map();
     if (!videoKey) return map;
+    const videoModelKey = makeVideoModelKey(videoKey, modelName);
     try {
       const db = await openDB();
       return await new Promise((resolve) => {
         const tx = db.transaction(STORE_NAME, "readonly");
         const store = tx.objectStore(STORE_NAME);
-        const index = store.index("videoKey");
-        const req = index.getAll(videoKey);
+        const index = store.index("videoModelKey");
+        const req = index.getAll(videoModelKey);
         req.onsuccess = () => {
           const rows = req.result || [];
           for (const row of rows) {
@@ -67,15 +73,19 @@
 
   async function saveTranslation(videoKey, blockId, viText, modelName) {
     if (!videoKey || !viText) return;
+    if (String(viText).startsWith("[Chưa đặt API Key]")) return;
+    const safeModel = String(modelName || "default").trim() || "default";
+    const videoModelKey = makeVideoModelKey(videoKey, safeModel);
     try {
       const db = await openDB();
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).put({
-        key: `${videoKey}::${blockId}`,
+        key: `${videoModelKey}::${blockId}`,
+        videoModelKey,
         videoKey,
         blockId,
         viText,
-        modelName: modelName || "default",
+        modelName: safeModel,
         updatedAt: Date.now(),
       });
     } catch {
