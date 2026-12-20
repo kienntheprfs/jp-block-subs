@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "name": "JP Block Subs — Phụ đề Nhật-Việt nguyên khối",
+  "version": "1.0.0",
+  "description": "Hiển thị phụ đề tiếng Nhật + tiếng Việt tĩnh nguyên khối 2-3 dòng trên mọi trang video, dịch trước theo ngữ cảnh, đồng bộ rVFC và tua 5s/10s mượt mà.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "JP Block Subs",
+    "default_icon": {
+      "16": "assets/icon16.png",
+      "32": "assets/icon32.png",
+      "48": "assets/icon48.png",
+      "128": "assets/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "assets/icon16.png",
+    "32": "assets/icon32.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/interceptor.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": [
+        "src/core/parsers.js",
+        "src/core/merger.js",
+        "src/core/db.js",
+        "src/core/translator.js",
+        "src/core/sync.js",
+        "src/core/videoFinder.js",
+        "src/content/overlay.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/content/overlay.css",
+        "assets/*"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

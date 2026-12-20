@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JP Block Subs</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <img src="../../assets/icon32.png" alt="Logo" class="logo" />
+        <div>
+          <h1>JP Block Subs</h1>
+          <span class="subtitle">Phụ đề Nhật–Việt nguyên khối</span>
+        </div>
+      </div>
+      <label class="switch" title="Bật/Tắt extension trên tab này">
+        <input type="checkbox" id="toggleEnabled" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="status-card">
+      <div class="status-row">
+        <span class="label">Video</span>
+        <span id="statusVideo" class="badge neutral">Đang kiểm tra…</span>
+      </div>
+      <div class="status-row">
+        <span class="label">Nguồn phụ đề</span>
+        <span id="statusSource" class="value">—</span>
+      </div>
+      <div class="status-row">
+        <span class="label">Tiến độ dịch</span>
+        <span id="statusProgress" class="value">0 / 0 câu</span>
+      </div>
+    </section>
+
+    <section class="actions">
+      <div class="btn-grid">
+        <button id="btnToggleVi" type="button" class="btn secondary">Hiện / Ẩn VI</button>
+        <button id="btnToggleSidebar" type="button" class="btn secondary">Transcript</button>
+      </div>
+
+      <div class="offset-row">
+        <span class="label">Độ lệch phụ đề</span>
+        <div class="offset-controls">
+          <button id="btnOffsetMinus" type="button" class="btn mini">−0.5s</button>
+          <button id="btnOffsetReset" type="button" class="btn mini value-btn">0.0s</button>
+          <button id="btnOffsetPlus" type="button" class="btn mini">+0.5s</button>
+        </div>
+      </div>
+
+      <label class="btn primary file-label">
+        Nạp file phụ đề (.srt / .vtt / .ass)
+        <input id="fileInput" type="file" accept=".srt,.vtt,.ass,.ssa,.json,.xml" hidden />
+      </label>
+
+      <div class="btn-grid">
+        <button id="btnCompanion" type="button" class="btn accent">Pre-load (ASR)</button>
+        <button id="btnRetry" type="button" class="btn secondary">Thử dịch lại</button>
+      </div>
+    </section>
+
+    <details class="settings">
+      <summary>Cài đặt API dịch &amp; Companion Server</summary>
+      <div class="settings-body">
+        <label>
+          <span>OpenAI-compatible Base URL</span>
+          <input id="apiBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+        </label>
+        <label>
+          <span>API Key (placeholder)</span>
+          <input id="apiKey" type="password" placeholder="YOUR_API_KEY_HERE" />
+        </label>
+        <label>
+          <span>Model</span>
+          <input id="modelName" type="text" placeholder="gpt-4o-mini" />
+        </label>
+        <label>
+          <span>Companion Server URL</span>
+          <input id="companionUrl" type="text" placeholder="http://127.0.0.1:8000" />
+        </label>
+        <label>
+          <span>Lead-time hiện sớm (giây)</span>
+          <input id="leadTimeSec" type="number" step="0.05" min="0" max="2" />
+        </label>
+        <label class="checkbox-row">
+          <input id="enableFallbackMock" type="checkbox" />
+          <span>Hiện text mẫu khi chưa nhập API Key</span>
+        </label>
+        <div class="btn-grid">
+          <button id="btnSaveSettings" type="button" class="btn primary">Lưu cài đặt</button>
+          <button id="btnClearCache" type="button" class="btn danger">Xóa cache</button>
+        </div>
+      </div>
+    </details>
+
+    <div id="messageBar" class="message hidden"></div>
+
+    <footer class="footer">
+      <span>Phím tắt: ←/→ ±5s · J/L ±10s · A/S/D Câu · R Lặp · V Việt · T List</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
