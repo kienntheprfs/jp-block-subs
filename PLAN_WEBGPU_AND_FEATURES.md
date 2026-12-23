@@ -155,3 +155,31 @@ D:\jp-block-subs\
 2. **Bước 2:** Thêm **UI Switch Model ASR** vào Popup + tích hợp **`groq-whisper-turbo`** trong `service-worker.js` (test nhanh được ngay không cần build).
 3. **Bước 3:** Dựng **`src/offscreen/`** (`offscreen.html`, `offscreen.js`, `asr-worker.js`) chạy **WebGPU** với `Transformers.js` và nối `tabCapture`.
 4. **Bước 4:** Bổ sung **Furigana (`<ruby>`)** + tuỳ chỉnh cỡ chữ/nền + xuất `.srt` song ngữ.
+
+---
+
+## 8. Trạng thái triển khai thực tế (cập nhật 2026-12-21)
+
+> Bảng này đối chiếu với code trong repo; không coi mô tả mục tiêu cũ ở trên là bằng chứng tính năng đã hoàn tất.
+
+| Hạng mục | Trạng thái | Ghi chú |
+| --- | --- | --- |
+| Light DOM + CSS namespace | Hoàn tất trong code | `useShadowDom: false` mặc định; có nhánh Shadow DOM dự phòng. |
+| Hover-to-pause | Hoàn tất trong code | Chỉ resume video nếu chính extension đã pause khi hover. |
+| Cache dịch theo model + bỏ placeholder | Hoàn tất trong code | DB key chứa model; không lưu `[Chưa đặt API Key]`. |
+| Re-merge khi đổi lead-time | Hoàn tất trong code | `rawCues` được giữ và merge lại khi storage thay đổi. |
+| Popup chọn model + preload/cache | Hoàn tất trong code | Transformers.js và ReazonSpeech sherpa-onnx có worker riêng. |
+| WebGPU/WASM fallback | Hoàn tất trong code | Cần kiểm thử theo GPU/driver/browser thực tế. |
+| Realtime tabCapture | Hoàn tất trong code | PCM 16 kHz qua offscreen document. |
+| Groq Whisper realtime | Đã triển khai, chờ E2E | Gửi WAV 16 kHz theo chunk 10 giây (khớp mức billing tối thiểu); cần Groq API Key và xác nhận quota/timestamp thực tế. |
+| Companion Server client | Hoàn tất phía extension | Backend FastAPI không nằm trong repo này. |
+| Tuỳ chỉnh font/nền/vị trí | Hoàn tất trong code | Lưu qua `chrome.storage.local`. |
+| Export phụ đề song ngữ SRT | Hoàn tất trong code | Nút Export .srt trong Transcript Sidebar. |
+| Furigana: tạo reading/kana | Chưa hoàn tất | UI chỉ bật chế độ hiển thị ruby khi dữ liệu đã có; chưa tích hợp Kuromoji/từ điển để sinh `<ruby><rt>`. |
+| ASR VAD continuity/recall | Đã sửa, chờ E2E | Không flush ở ranh giới chunk; luôn gửi final marker khi stop Sherpa kể cả khi transport buffer rỗng; drain segments rồi reset VAD để sample timeline của capture kế tiếp bắt đầu từ 0. `segment.start` là absolute sample index trong VAD stream; threshold 0.38, silence 0.8s, min speech 0.12s. Cần benchmark hội thoại thật để cân bằng recall và false positives. |
+
+### Ghi chú kiểm thử
+- Các kiểm tra cú pháp JavaScript, JSON manifest và `git diff --check` đã chạy qua sau các thay đổi ngày 2026-12-21.
+- Groq API chưa được gọi thật trong môi trường này vì cần API Key của người dùng.
+- Thay đổi VAD mới chưa được xác nhận bằng phiên nghe live trên Chrome sau khi chuyển workspace sang Ubuntu; không đánh dấu E2E pass cho bản patch này.
+- Không tự động commit; giữ thay đổi trong working tree để người dùng review.

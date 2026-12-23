@@ -51,8 +51,10 @@
         "src/core/merger.js",
         "src/core/db.js",
         "src/core/translator.js",
+        "src/core/translationDisplay.js",
         "src/core/sync.js",
         "src/core/videoFinder.js",
+        "src/core/prefetch.js",
         "src/content/overlay.js"
       ],
       "run_at": "document_idle",

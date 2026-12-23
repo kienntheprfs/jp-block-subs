@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>JP Block Subs E2E Harness</title>
+<style>
+body{font:14px system-ui;background:#111827;color:#e5e7eb;margin:24px;max-width:900px}
+h1{font-size:20px}button{margin:5px;padding:9px 14px;border:1px solid #64748b;border-radius:8px;background:#1f2937;color:#fff;cursor:pointer}
+pre{white-space:pre-wrap;word-break:break-word;background:#030712;padding:14px;border-radius:8px;min-height:150px}
+</style>
+<h1>JP Block Subs — temporary E2E harness</h1>
+<p>Uses a duplicate KissKH tab in the same Chrome profile; leaves the original tab open.</p>
+<button id="refresh">Refresh status</button><button id="duplicate">Create test duplicate</button><button id="jp">JP-only mode</button><button id="vi">Bilingual mode</button><button id="prefetch">Start Prefetch Audio</button><button id="live">Start Realtime Capture</button><button id="stop">Stop Realtime</button><button id="openPopup">Open action popup</button><button id="reload">Reload extension</button>
+<pre id="out">Loading…</pre>
+<script src=".tmp-e2e.js"></script>

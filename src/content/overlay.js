@@ -28,12 +28,123 @@
     lastMediaUrl: "",
     pausedByHover: false,
     translatorStatus: { state: "idle", translated: 0, total: 0 },
+    readyUntilSec: 0,
   };
 
   let hostEl = null;
   let rootNode = null; // hostEl (Light DOM) or ShadowRoot
   let els = {};
   let toastTimer = null;
+  let prefetchSession = null;
+  let cueApplyGeneration = 0;
+  let autoAttemptedVideo = null;
+  let settingsLoaded = false;
+
+  // Start once per video when both the player and a media source are available.
+  // Do not replace an existing subtitle track or retry a failed job in a loop.
+  function maybeAutoPrefetch() {
+    const video = state.video;
+    if (!settingsLoaded || !state.enabled || !video || video.paused ||
+        prefetchSession || state.blocks.length || autoAttemptedVideo === video) return;
+    const mediaUrl = state.lastMediaUrl || (/^https?:/.test(video.currentSrc || "") ? video.currentSrc : "");
+    if (!mediaUrl) return;
+    autoAttemptedVideo = video;
+    sendRuntimeMessage({ type: "PREFETCH_AUDIO", mediaUrl, pageUrl: location.href,
+      startAtSec: Math.max(0, Number(video.currentTime) || 0) })
+      .then(result => { if (!result?.ok) showToast(result?.error || "Không thể bắt đầu prefetch"); })
+      .catch(error => showToast(error.message));
+  }
+
+  async function waitForTranslations(session) {
+    const deadline = Date.now() + 120000;
+    while (prefetchSession === session) {
+      if (state.translatorStatus.state === "error")
+        throw new Error(state.translatorStatus.message || "Dịch thất bại");
+      if (state.blocks.length && state.blocks.every(b => b.viText || translator.getTranslation(b.id))) return;
+      if (Date.now() > deadline) throw new Error("Hết thời gian chờ dịch phụ đề");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Prefetch đã hủy");
+  }
+
+  function endPrefetch(ok, error) {
+    const session = prefetchSession;
+    if (!session) return;
+    prefetchSession = null;
+    session.video.removeEventListener("seeking", session.seek);
+    session.video.removeEventListener("timeupdate", session.timeUpdate);
+    session.panel.remove();
+    if (!ok) {
+      showToast(error || "Xử lý thất bại.");
+    }
+  }
+
+  function beginPrefetch(meta = {}) {
+    const video = state.video;
+    if (!video || prefetchSession) return false;
+    ensureUI();
+    const panel = document.createElement("div");
+    panel.className = "jp-prefetch-panel";
+    panel.setAttribute("role", "status");
+    panel.innerHTML = '<strong>JP Block Subs · Prefetch</strong><span class="jp-prefetch-status"></span><button type="button">Hủy</button>';
+    panel.querySelector(".jp-prefetch-status").textContent = "Đang chuẩn bị...";
+    const session = {
+      video, panel, jobId: meta.jobId || null,
+      mediaUrl: meta.mediaUrl || "", modelKey: meta.modelKey || "",
+      pageUrl: meta.pageUrl || location.href, readyUntilSec: 0,
+      audioReadyUntilSec: 0, moreAvailable: false, continuationRequested: false,
+    };
+    // A seek cancels the old job and restarts from the new timeline position.
+    session.seek = () => {
+      if (prefetchSession !== session) return;
+      const restart = session.mediaUrl && session.modelKey ? {
+        mediaUrl: session.mediaUrl, modelKey: session.modelKey, pageUrl: session.pageUrl,
+      } : null;
+      endPrefetch(false, "Đã hủy prefetch cũ; đang ưu tiên vị trí vừa tua...");
+      sendRuntimeMessage({ type: "PREFETCH_CANCEL" }).then(() => {
+        if (!restart || state.video !== video) return;
+        return sendRuntimeMessage({
+          type: "PREFETCH_AUDIO", ...restart,
+          startAtSec: Math.max(0, Number(video.currentTime) || 0),
+        });
+      }).catch(() => {});
+    };
+    session.timeUpdate = () => maybeContinuePrefetch(session);
+    prefetchSession = session;
+    video.addEventListener("seeking", session.seek);
+    video.addEventListener("timeupdate", session.timeUpdate);
+    panel.querySelector("button").addEventListener("click", () => {
+      endPrefetch(false, "Đã hủy.");
+      sendRuntimeMessage({ type: "PREFETCH_CANCEL" }).catch(() => {});
+    });
+    rootNode.appendChild(panel);
+    return true;
+  }
+
+  function maybeContinuePrefetch(session) {
+    if (prefetchSession !== session || !session.moreAvailable || session.continuationRequested) return;
+    const currentTime = Math.max(0, Number(session.video.currentTime) || 0);
+    const nextStart = Math.max(Number(session.audioReadyUntilSec) || 0, currentTime);
+    if (nextStart - currentTime > 45) return;
+    session.continuationRequested = true;
+    sendRuntimeMessage({
+      type: "PREFETCH_AUDIO", mediaUrl: session.mediaUrl, modelKey: session.modelKey,
+      pageUrl: session.pageUrl, startAtSec: nextStart, continuation: true,
+    }).then(result => {
+      if (result?.jobId && prefetchSession === session) session.jobId = result.jobId;
+      if (!result?.ok && prefetchSession === session) {
+        session.continuationRequested = false;
+        const node = session.panel.querySelector(".jp-prefetch-status");
+        if (node) node.textContent = result?.error || "Không thể tiếp tục prefetch";
+      }
+    }).catch(error => {
+      if (prefetchSession === session) {
+        session.continuationRequested = false;
+        const node = session.panel.querySelector(".jp-prefetch-status");
+        if (node) node.textContent = error?.message || "Không thể tiếp tục prefetch";
+      }
+    });
+  }
 
   function formatTime(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -89,6 +200,9 @@
         translations: res.translations,
         mode: res.mode || "openai-compatible",
         modelName: res.modelName || state.modelName,
+        usage: res.usage || null,
+        latencyMs: Number(res.latencyMs) || 0,
+        warning: res.warning || "",
       };
     },
     (blockId, viText, meta) => {
@@ -98,7 +212,7 @@
       const mode = meta && meta.mode;
       const model = (meta && meta.modelName) || state.modelName;
       if (state.videoKey && mode !== "placeholder") {
-        ns.db.saveTranslation(state.videoKey, blockId, viText, model);
+        ns.db.saveTranslation(state.videoKey, blockId, viText, model, state.blocks[blockId]?.jpText);
       }
       if (blockId === state.activeIndex) {
         renderActiveBlock();
@@ -109,6 +223,21 @@
     },
     (status) => {
       state.translatorStatus = status;
+      const currentVideoTime = Math.max(0, (Number(state.video?.currentTime) || 0) - state.offsetSec);
+      const candidate = state.activeIndex >= 0 ? state.activeIndex
+        : state.blocks.findIndex(block => Number(block.endTime) >= currentVideoTime);
+      const anchor = Math.max(0, candidate);
+      const ahead = candidate >= 0 ? translator.getBufferedAhead(anchor) : 0;
+      state.readyUntilSec = ahead > 0
+        ? Number(state.blocks[Math.min(state.blocks.length - 1, anchor + ahead - 1)]?.endTime) || 0
+        : Number(state.video?.currentTime) || 0;
+      if (prefetchSession) {
+        const label = status.state === "error" ? `Lỗi dịch: ${status.message || "không rõ"}`
+          : ahead > 0 ? `Phụ đề đã dịch sẵn đến ${formatTime(state.readyUntilSec)} (${ahead} câu)`
+          : `Đang dịch trước (${status.translated || 0}/${status.total || 0})`;
+        const node = prefetchSession.panel.querySelector(".jp-prefetch-status");
+        if (node) node.textContent = label;
+      }
       updateBadge();
     }
   );
@@ -366,7 +495,10 @@
       els.badge.classList.add("error");
     } else {
       els.badge.textContent = `● +${ahead}`;
-      els.badge.title = `Đã dịch sẵn ${ahead} câu phía trước (${translator.getTranslatedCount()}/${state.blocks.length})`;
+      const metrics = state.translatorStatus.metrics;
+      const usage = metrics?.totalTokens ? ` · ${metrics.totalTokens.toLocaleString()} tokens / ${metrics.requests} request` : "";
+      const latency = metrics?.latencyMs ? ` · ${(metrics.latencyMs / 1000).toFixed(1)}s API` : "";
+      els.badge.title = `Đã dịch sẵn ${ahead} câu phía trước (${translator.getTranslatedCount()}/${state.blocks.length})${usage}${latency}`;
       els.badge.classList.remove("error");
     }
   }
@@ -391,13 +523,11 @@
     if (state.showVi) {
       els.viLine.style.display = "block";
       const vi = block.viText || translator.getTranslation(block.id);
-      if (vi) {
-        els.viLine.textContent = vi;
-        els.viLine.classList.remove("pending");
-      } else {
-        els.viLine.textContent = "Đang dịch trước...";
-        els.viLine.classList.add("pending");
-      }
+      const display = ns.translationDisplay.resolve(vi, state.translatorStatus);
+      els.viLine.textContent = display.text;
+      els.viLine.title = display.title;
+      els.viLine.classList.toggle("pending", display.state === "pending");
+      els.viLine.classList.toggle("error", display.state === "error");
     } else {
       els.viLine.style.display = "none";
     }
@@ -466,15 +596,20 @@
 
   async function applyRawCues(rawCues, sourceLabel, preserveExistingTranslations = false) {
     if (!Array.isArray(rawCues) || rawCues.length === 0) return false;
+    const generation = ++cueApplyGeneration;
+    const video = state.video;
+    const session = prefetchSession;
     state.rawCues = rawCues.slice();
     const blocks = ns.merger.mergeIntoSentenceBlocks(rawCues, {
       leadTimeSec: state.leadTimeSec,
     });
     if (blocks.length === 0) return false;
 
-    const fingerprint = `${location.hostname}${location.pathname}|${blocks.length}|${blocks[0].jpText.slice(0, 20)}`;
+    const fingerprint = `${location.origin}${location.pathname}${location.search}`;
     const videoKey = await ns.db.hashText(fingerprint);
-    const cached = await ns.db.loadVideoTranslations(videoKey, state.modelName);
+    const cached = await ns.db.loadVideoTranslations(videoKey, state.modelName, blocks);
+    // Ignore stale asynchronous cache lookups after a seek or video replacement.
+    if (generation !== cueApplyGeneration || video !== state.video || session !== prefetchSession) return false;
 
     if (preserveExistingTranslations && state.blocks.length > 0) {
       const byText = new Map();
@@ -501,7 +636,7 @@
     state.loopBlockId = null;
 
     syncCtrl.setBlocks(blocks);
-    translator.setBlocks(blocks, cached);
+    translator.setBlocks(blocks, cached, preserveExistingTranslations);
     renderSidebar();
     renderActiveBlock();
     if (!preserveExistingTranslations) {
@@ -547,6 +682,7 @@
     const { type, payload } = event.data;
     if (type === "MEDIA_URL" && payload && payload.url) {
       state.lastMediaUrl = payload.url;
+      maybeAutoPrefetch();
     } else if (type === "SUBTITLE_PAYLOAD" && payload && payload.content) {
       const cues = ns.parsers.parseAuto(payload.content, payload.url);
       if (cues.length > 0) {
@@ -624,11 +760,64 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return false;
 
+    if (msg.type === "PREFETCH_BEGIN") {
+      sendResponse({ ok: beginPrefetch(msg) });
+      return false;
+    }
+    if (msg.type === "PREFETCH_WINDOW_BEGIN") {
+      if (prefetchSession) {
+        prefetchSession.jobId = msg.jobId || prefetchSession.jobId;
+        prefetchSession.continuationRequested = true;
+        prefetchSession.panel.querySelector(".jp-prefetch-status").textContent = `Đang nạp tiếp từ ${formatTime(msg.startAtSec)}...`;
+      }
+      sendResponse({ ok: Boolean(prefetchSession) });
+      return false;
+    }
+    if (msg.type === "PREFETCH_WINDOW_DONE") {
+      if (prefetchSession && (!msg.jobId || prefetchSession.jobId === msg.jobId)) {
+        prefetchSession.readyUntilSec = Number(msg.readyUntilSec) || 0;
+        prefetchSession.audioReadyUntilSec = prefetchSession.readyUntilSec;
+        prefetchSession.moreAvailable = true;
+        prefetchSession.continuationRequested = false;
+        prefetchSession.panel.querySelector(".jp-prefetch-status").textContent = `Đã prefetch đến ${formatTime(prefetchSession.readyUntilSec)} · đang chờ phát tới vùng tiếp theo`;
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === "PREFETCH_STATUS") {
+      if (prefetchSession && (!msg.jobId || prefetchSession.jobId === msg.jobId)) {
+        if (Number(msg.readyUntilSec) > 0) prefetchSession.audioReadyUntilSec = Number(msg.readyUntilSec);
+        prefetchSession.panel.querySelector(".jp-prefetch-status").textContent = msg.message || "Đang xử lý...";
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === "PREFETCH_FALLBACK") {
+      if (msg.jobId && (!prefetchSession || prefetchSession.jobId !== msg.jobId)) {
+        sendResponse({ ok: false, stale: true });
+        return false;
+      }
+      showToast(msg.message || "Đã chuyển sang realtime audio capture.");
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === "PREFETCH_END") {
+      if (msg.jobId && (!prefetchSession || prefetchSession.jobId !== msg.jobId)) {
+        sendResponse({ ok: false, stale: true });
+        return false;
+      }
+      endPrefetch(Boolean(msg.ok), msg.error);
+      sendResponse({ ok: true });
+      return false;
+    }
+
     if (msg.type === "GET_STATUS") {
       sendResponse({
         hasVideo: Boolean(state.video),
         videoCurrentTime: Number(state.video?.currentTime) || 0,
         blockCount: state.blocks.length,
+        firstCueStartTime: state.blocks.length ? state.blocks[0].startTime : null,
+        lastCueEndTime: state.blocks.length ? state.blocks[state.blocks.length - 1].endTime : null,
         translatedCount: translator.getTranslatedCount(),
         sourceLabel: state.sourceLabel,
         enabled: state.enabled,
@@ -637,8 +826,9 @@
         offsetSec: state.offsetSec,
         furiganaMode: state.furiganaMode,
         hoverPause: state.hoverPause,
-        lastMediaUrl: state.lastMediaUrl,
+        lastMediaUrl: state.lastMediaUrl || (/^https?:/.test(state.video?.currentSrc || "") ? state.video.currentSrc : ""),
         translatorStatus: state.translatorStatus,
+        readyUntilSec: state.readyUntilSec,
       });
       return false;
     }
@@ -683,6 +873,25 @@
       return true;
     }
 
+    if (msg.type === "LOAD_PREFETCH_CUES") {
+      const session = prefetchSession;
+      (async () => {
+        if (!session) throw new Error("Prefetch đã hủy");
+        const ok = await applyRawCues(msg.cues || [], msg.sourceLabel || "Prefetch ASR");
+        if (!ok) throw new Error("Không có cue hợp lệ");
+        // Wait for the translator to finish before unlocking playback.
+        while (prefetchSession === session && state.translatorStatus.state !== "done") {
+          if (state.translatorStatus.state === "error") throw new Error(state.translatorStatus.message || "Dịch thất bại");
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (prefetchSession !== session) throw new Error("Đã hủy prefetch");
+        if (state.blocks.some(b => !b.viText && !translator.getTranslation(b.id))) throw new Error("Chưa dịch đủ phụ đề");
+        if (state.blocks.some(b => (b.viText || "").startsWith("[Chưa đặt API Key]"))) throw new Error("Cần cấu hình API key dịch để hoàn tất prefetch");
+        sendResponse({ ok: true, count: state.blocks.length });
+      })().catch(err => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+
     if (msg.type === "LOAD_COMPANION_CUES") {
       applyRawCues(msg.cues || [], msg.sourceLabel || "Companion ASR").then((ok) => {
         sendResponse({ ok, count: (msg.cues || []).length });
@@ -691,9 +900,20 @@
     }
 
     if (msg.type === "APPEND_ASR_CUES") {
-      appendRawCues(msg.cues || [], msg.sourceLabel || "Realtime ASR").then((ok) => {
-        sendResponse({ ok, count: state.blocks.length });
-      });
+      if (msg.jobId && (!prefetchSession || prefetchSession.jobId !== msg.jobId)) {
+        sendResponse({ ok: false, stale: true });
+        return false;
+      }
+      {
+        ns.prefetch.appendAsrCues(
+          msg.cues || [],
+          msg.sourceLabel || "Realtime ASR",
+          appendRawCues
+        ).then(
+          result => sendResponse({ ok: true, count: state.blocks.length, accepted: result.count }),
+          error => sendResponse({ ok: false, error: error.message })
+        );
+      }
       return true;
     }
 
@@ -739,6 +959,8 @@
       if (typeof cfg.bgOpacity === "number") state.bgOpacity = cfg.bgOpacity;
       if (typeof cfg.bottomOffsetPx === "number") state.bottomOffsetPx = cfg.bottomOffsetPx;
       applyStyleVars();
+      settingsLoaded = true;
+      maybeAutoPrefetch();
     }
   );
 
@@ -770,14 +992,24 @@
   });
 
   ns.videoFinder.watchVideos((video, isFullscreenChange) => {
-    if (!video) return;
     const isNewVideo = video !== state.video;
-    state.video = video;
+    if (isNewVideo && prefetchSession) {
+      endPrefetch(false, "Đã hủy prefetch vì trang chuyển sang video khác.");
+      sendRuntimeMessage({ type: "PREFETCH_CANCEL" }).catch(() => {});
+    }
+    if (isNewVideo && state.video) state.video.removeEventListener("play", maybeAutoPrefetch);
+    state.video = video || null;
+    if (isNewVideo && video) video.addEventListener("play", maybeAutoPrefetch);
+    if (!video) {
+      syncCtrl.attach(null);
+      return;
+    }
     mountToTarget(video);
     if (isNewVideo || isFullscreenChange) {
       syncCtrl.attach(video);
       scanTextTracks(video);
       renderActiveBlock();
     }
+    maybeAutoPrefetch();
   });
 })((window.JPBlockSubs = window.JPBlockSubs || {}));

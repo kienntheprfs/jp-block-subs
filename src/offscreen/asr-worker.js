@@ -1,3 +1,4 @@
+import { normalizeWhisperCues } from "./timestamps.js";
 // Web Worker running Transformers.js (WebGPU with WASM fallback)
 let transcriber = null;
 let loadedModelId = null;
@@ -144,6 +145,9 @@ async function ensureModel(modelKey) {
 
       let lastErr = null;
       let nextTranscriber = null;
+      const devices = activeDevice === "webgpu" ? ["webgpu", "wasm"] : ["wasm"];
+      deviceLoop: for (const device of devices) {
+      activeDevice = device;
       for (const dtype of preferredDtypes) {
         if (myToken !== activeOpToken) break;
         try {
@@ -226,12 +230,13 @@ async function ensureModel(modelKey) {
             },
           });
           lastErr = null;
-          break;
+          break deviceLoop;
         } catch (err) {
           lastErr = err;
         }
       }
 
+      }
       if (myToken !== activeOpToken) return { modelId: hfModel, device: activeDevice };
       if (lastErr || !nextTranscriber) {
         throw lastErr || new Error(`Không tải được ${cfg.label}`);
@@ -332,29 +337,13 @@ self.addEventListener("message", async (event) => {
         stride_length_s: 4,
       });
 
-      const chunks = Array.isArray(result?.chunks)
-        ? result.chunks
-        : result?.text
-        ? [{ timestamp: [0, pcm.length / 16000], text: result.text }]
-        : [];
-
-      const cues = chunks
-        .map((c) => {
-          const ts = Array.isArray(c.timestamp) ? c.timestamp : [0, 2];
-          const start = baseOffsetSec + (Number(ts[0]) || 0);
-          const end = baseOffsetSec + (Number(ts[1]) || (Number(ts[0]) || 0) + 2);
-          return {
-            startTime: start,
-            endTime: Math.max(start + 0.3, end),
-            text: String(c.text || "").trim(),
-          };
-        })
-        .filter((c) => c.text.length > 0);
+      const cues = normalizeWhisperCues(result, baseOffsetSec, pcm.length / 16000);
 
       const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
 
       self.postMessage({
-        type: "ASR_CUES",
+        type: msg.requestId ? "PREFETCH_RESULT" : "ASR_CUES",
+        requestId: msg.requestId,
         tabId: msg.tabId,
         modelKey: msg.modelKey,
         cues,
@@ -368,6 +357,7 @@ self.addEventListener("message", async (event) => {
         message: `Đã tạo ${cues.length} câu phụ đề (${elapsedSec}s) — đang chờ đoạn tiếp theo...`,
       });
     } catch (err) {
+      if (msg.requestId) self.postMessage({ type: "PREFETCH_RESULT", requestId: msg.requestId, error: err?.message || String(err) });
       emitStatus("error", {
         modelKey: msg.modelKey,
         progress: 0,

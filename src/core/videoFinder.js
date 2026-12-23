@@ -48,6 +48,7 @@
 
     let scheduled = false;
     const check = () => {
+      observeVideoSizes();
       if (scheduled) return;
       scheduled = true;
       requestAnimationFrame(() => {
@@ -66,12 +67,43 @@
       subtree: true,
     });
 
+    // A player can exist before its CSS/layout has assigned its final size.
+    // MutationObserver does not report geometry changes, so observe the video
+    // and its immediate container and re-score when either is resized.
+    const observedSizes = new WeakSet();
+    const sizeObserver = typeof ResizeObserver === "function"
+      ? new ResizeObserver(check)
+      : null;
+    const observeVideoSizes = () => {
+      if (!sizeObserver) return;
+      for (const video of document.querySelectorAll("video")) {
+        if (!observedSizes.has(video)) {
+          observedSizes.add(video);
+          sizeObserver.observe(video);
+        }
+        const parent = video.parentElement;
+        if (parent && !observedSizes.has(parent)) {
+          observedSizes.add(parent);
+          sizeObserver.observe(parent);
+        }
+      }
+    };
+    observeVideoSizes();
+
+    // Some players change their visual box through CSS transforms or delayed
+    // stylesheet application. Those changes are not guaranteed to produce a
+    // ResizeObserver notification, so re-check a few times after injection.
+    const layoutRetryTimers = [250, 750, 1500, 3000, 5000]
+      .map(delay => setTimeout(check, delay));
+
     const onResize = () => check();
     window.addEventListener("resize", onResize, { passive: true });
     document.addEventListener("fullscreenchange", () => onVideoChange(current || findBestVideo(), true));
 
     return () => {
       observer.disconnect();
+      sizeObserver?.disconnect();
+      layoutRetryTimers.forEach(clearTimeout);
       window.removeEventListener("resize", onResize);
     };
   }

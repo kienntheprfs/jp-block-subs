@@ -87,7 +87,7 @@
       this.rafId = null;
     }
 
-    evaluate() {
+    evaluate(frameTime = null) {
       if (!this.video || this.blocks.length === 0) {
         if (this.activeIndex !== -1) {
           this.activeIndex = -1;
@@ -96,7 +96,9 @@
         return;
       }
 
-      const adjustedTime = this.video.currentTime - this.offsetSec;
+      // RVFC mediaTime is on the video timeline, unlike the wall-clock callback timestamp.
+      const mediaTime = Number.isFinite(frameTime) ? frameTime : this.video.currentTime;
+      const adjustedTime = mediaTime - this.offsetSec;
 
       // Tự lặp lại block đang chọn để nghe shadowing
       if (this.loopBlockId !== null && this.blocks[this.loopBlockId]) {
@@ -119,8 +121,8 @@
       this.evaluate();
       if (!this.video || this.video.paused || this.video.ended) return;
 
-      const tick = () => {
-        this.evaluate();
+      const tick = (_now, metadata) => {
+        this.evaluate(Number.isFinite(metadata?.mediaTime) ? metadata.mediaTime : null);
         if (!this.video || this.video.paused || this.video.ended) return;
         if (this.hasRVFC()) {
           this.rvfcId = this.video.requestVideoFrameCallback(tick);

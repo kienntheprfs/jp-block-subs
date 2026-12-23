@@ -5,6 +5,27 @@
   let activeTab = null;
   let lastMediaUrl = "";
   let asrPollTimer = null;
+  let prefetchPollTimer = null;
+  let lastPrefetchResult = null;
+
+  function pollPrefetch() {
+    if (!activeTab) return;
+    chrome.runtime.sendMessage({ type: "GET_PREFETCH_STATUS", tabId: activeTab.id }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) return;
+      $("btnPrefetchAudio").disabled = res.running;
+      if (res.running) lastPrefetchResult = null;
+      const resultKey = JSON.stringify(res.result);
+      if (!res.running && res.result && resultKey !== lastPrefetchResult) {
+        lastPrefetchResult = resultKey;
+        if (res.result.fallback === "realtime") {
+          showMessage(`Prefetch không khả thi; đã chuyển sang realtime. ${res.result.error || ""}`, false, 10000);
+        } else {
+          showMessage(res.result.ok ? `Đã nạp ${res.result.count} câu phụ đề.` : res.result.error || "Prefetch thất bại", !res.result.ok, 10000);
+        }
+        refreshStatus();
+      }
+    });
+  }
 
   function showMessage(text, isError = false, durationMs = 3500) {
     const el = $("messageBar");
@@ -48,7 +69,9 @@
         vidBadge.className = "badge neutral";
       }
       $("statusSource").textContent = status.sourceLabel || "—";
-      $("statusProgress").textContent = `${status.translatedCount || 0} / ${status.blockCount || 0} câu`;
+      const readyUntil = Number(status.readyUntilSec) || 0;
+      const readyLabel = readyUntil > 0 ? ` · sẵn đến ${Math.floor(readyUntil / 60)}:${String(Math.floor(readyUntil % 60)).padStart(2, "0")}` : "";
+      $("statusProgress").textContent = `${status.translatedCount || 0} / ${status.blockCount || 0} câu${readyLabel}`;
       const off = Number(status.offsetSec) || 0;
       $("btnOffsetReset").textContent = `${off >= 0 ? "+" : ""}${off.toFixed(1)}s`;
       lastMediaUrl = status.lastMediaUrl || "";
@@ -151,12 +174,17 @@
     chrome.runtime.sendMessage({ type: "GET_SETTINGS" }, (res) => {
       if (!res || !res.ok || !res.settings) return;
       const s = res.settings;
+      $("translateProvider").value = s.translateProvider || "browser";
+      $("translateFallbacks").value = JSON.stringify(s.translateFallbacks || [], null, 2);
+      $("translateBrowserFallback").checked = s.translateBrowserFallback !== false;
       $("apiBaseUrl").value = s.apiBaseUrl || "";
       $("apiKey").value = s.apiKey || "";
       $("modelName").value = s.modelName || "";
       $("groqApiKey").value = s.groqApiKey || "";
+      $("groqBaseUrl").value = s.groqBaseUrl || "https://api.groq.com/openai/v1";
       $("companionUrl").value = s.companionUrl || "";
-      $("asrEngine").value = s.asrEngine || "webgpu-kotoba-v2";
+      $("asrEngine").value = s.asrEngine || "wasm-reazonspeech-k2-v2";
+      $("prefetchWindowSec").value = String(s.prefetchWindowSec || 120);
       $("furiganaMode").value = s.furiganaMode || "off";
       $("leadTimeSec").value = s.leadTimeSec ?? 0.35;
       $("bottomOffsetPx").value = s.bottomOffsetPx ?? 64;
@@ -174,6 +202,9 @@
     await refreshStatus();
     refreshAsrStatus();
     asrPollTimer = setInterval(refreshAsrStatus, 800);
+    prefetchPollTimer = setInterval(pollPrefetch, 1000);
+    pollPrefetch();
+    window.addEventListener("unload", () => clearInterval(prefetchPollTimer));
     window.addEventListener("unload", () => clearInterval(asrPollTimer));
 
     $("toggleEnabled").addEventListener("change", async (e) => {
@@ -220,6 +251,10 @@
     $("btnStartTabAsr").addEventListener("click", async () => {
       if (!activeTab) return;
       const modelKey = $("asrEngine").value;
+      if (modelKey === "groq-whisper-turbo" && !$("groqApiKey").value.trim()) {
+        showMessage("Hãy nhập Groq API Key trong Cài đặt trước khi bắt đầu ASR cloud.", true);
+        return;
+      }
       let offsetSec = 0;
       try {
         const tabStatus = await sendTabMessage(activeTab.id, { type: "GET_STATUS" });
@@ -308,46 +343,29 @@
       e.target.value = "";
     });
 
-    const companionBtn = $("btnCompanion");
-    companionBtn.addEventListener("click", () => {
-      if (!activeTab || companionBtn.disabled) return;
-      companionBtn.disabled = true;
-      const origLabel = companionBtn.textContent;
-      companionBtn.textContent = "Đang xử lý...";
-      showMessage("Đang gửi yêu cầu tới Companion Server...", false, 15000);
-      chrome.runtime.sendMessage(
-        {
-          type: "COMPANION_TRANSCRIBE",
-          pageUrl: activeTab.url,
-          mediaUrl: lastMediaUrl,
-        },
-        async (res) => {
-          companionBtn.disabled = false;
-          companionBtn.textContent = origLabel;
-          if (chrome.runtime.lastError) {
-            showMessage(`Lỗi gửi yêu cầu: ${chrome.runtime.lastError.message}`, true);
-            return;
-          }
-          if (!res || !res.ok) {
-            showMessage((res && res.error) || "Không kết nối được Companion Server", true);
-            return;
-          }
-          try {
-            const loaded = await sendTabMessage(activeTab.id, {
-              type: "LOAD_COMPANION_CUES",
-              cues: res.cues,
-            });
-            if (loaded && loaded.ok) {
-              showMessage(`Đã nhận ${loaded.count} câu từ ASR!`);
-              refreshStatus();
-            } else {
-              showMessage("Companion không trả về cue hợp lệ", true);
-            }
-          } catch {
-            showMessage("Không gửi được dữ liệu ASR vào tab", true);
-          }
+    $("btnPrefetchAudio").addEventListener("click", async () => {
+      if (!activeTab) return;
+      const button = $("btnPrefetchAudio");
+      button.disabled = true;
+      showMessage("Đang xử lý; xem tiến trình trên video.", false, 15000);
+      let startAtSec = 0;
+      try {
+        const status = await sendTabMessage(activeTab.id, { type: "GET_STATUS" });
+        startAtSec = Math.max(0, Number(status?.videoCurrentTime) || 0);
+      } catch { /* The background will return a precise source/video error. */ }
+      chrome.runtime.sendMessage({
+        type: "PREFETCH_AUDIO", tabId: activeTab.id,
+        pageUrl: activeTab.url, mediaUrl: lastMediaUrl,
+        startAtSec, modelKey: $("asrEngine").value,
+      }, (res) => {
+        button.disabled = !res?.ok;
+        if (chrome.runtime.lastError || !res?.ok) {
+          showMessage(res?.error || chrome.runtime.lastError?.message || "Prefetch thất bại", true);
+        } else {
+          showMessage(`Đã bắt đầu từ ${startAtSec.toFixed(1)}s; xem tiến trình trên video.`, false, 8000);
+          refreshStatus();
         }
-      );
+      });
     });
 
     $("btnRetry").addEventListener("click", async () => {
@@ -360,14 +378,57 @@
       }
     });
 
+    $("btnPrepareBrowserTranslator").addEventListener("click", () => {
+      // A popup can be destroyed when focus changes, cancelling the download.
+      // Keep setup in a normal extension tab with a stable document lifetime.
+      const url = chrome.runtime.getURL("src/popup/translator-setup.html");
+      chrome.tabs.query({ url }).then(tabs => tabs.length
+        ? chrome.tabs.update(tabs[0].id, { active: true })
+        : chrome.tabs.create({ url }));
+    });
+
+    $("translateProvider").addEventListener("change", () => {
+      const presets = {
+        openai: ["https://api.openai.com/v1", "gpt-4o-mini"],
+        groq: ["https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"],
+        gemini: ["https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"],
+        local: ["http://127.0.0.1:11434/v1", "qwen2.5:7b"],
+        lmstudio: ["http://127.0.0.1:1234/v1", "local-model"]
+      };
+      const preset = presets[$("translateProvider").value];
+      if (preset) {
+        $("apiBaseUrl").value = preset[0];
+        $("modelName").value = preset[1];
+      }
+      // Never send a previous provider's key to a newly selected endpoint.
+      $("apiKey").value = "";
+    });
+
     $("btnSaveSettings").addEventListener("click", async () => {
+      let translateFallbacks;
+      try {
+        translateFallbacks = JSON.parse($("translateFallbacks").value.trim() || "[]");
+        if (!Array.isArray(translateFallbacks) || translateFallbacks.length > 4 ||
+            translateFallbacks.some(x => !x || typeof x !== "object" || !x.apiBaseUrl || !x.modelName ||
+              !/^https?:\/\//i.test(x.apiBaseUrl) || !x.translateProvider || x.translateProvider === "browser")) {
+          throw new Error("Fallback cần là mảng tối đa 4 cấu hình có provider, endpoint HTTP(S) và model.");
+        }
+      } catch (error) {
+        showMessage("Fallback JSON không hợp lệ: " + error.message, true);
+        return;
+      }
       const next = {
+        translateFallbacks,
+        translateProvider: $("translateProvider").value,
+        translateBrowserFallback: $("translateBrowserFallback").checked,
         apiBaseUrl: $("apiBaseUrl").value.trim() || "https://api.openai.com/v1",
         apiKey: $("apiKey").value.trim() || "YOUR_API_KEY_HERE",
         modelName: $("modelName").value.trim() || "gpt-4o-mini",
         groqApiKey: $("groqApiKey").value.trim(),
+        groqBaseUrl: $("groqBaseUrl").value.trim() || "https://api.groq.com/openai/v1",
         companionUrl: $("companionUrl").value.trim() || "http://127.0.0.1:8000",
         asrEngine: $("asrEngine").value,
+        prefetchWindowSec: Math.min(120, Math.max(30, Number($("prefetchWindowSec").value) || 120)),
         furiganaMode: $("furiganaMode").value,
         leadTimeSec: Math.max(0, Math.min(2, parseFloat($("leadTimeSec").value) || 0.35)),
         bottomOffsetPx: Math.max(16, Math.min(240, parseInt($("bottomOffsetPx").value, 10) || 64)),

@@ -138,6 +138,14 @@ Hai server này đảm nhiệm **hai nhiệm vụ khác nhau** (bạn có thể 
 | **Server dịch** (`OpenAI-compatible Base URL`) | Dịch chữ **Nhật → Việt** theo batch 8 câu + 2 câu ngữ cảnh | `POST /chat/completions` | Khi muốn dịch phụ đề thật sang tiếng Việt (dùng OpenAI, Gemini OpenAI-compatible, Ollama, llama.cpp, hoặc proxy local như FreeLLMAPI) |
 | **Companion Server** (`Companion Server URL`) | Tải audio (`yt-dlp`) và chạy **ASR tiếng Nhật** (`faster-whisper` / `ReazonSpeech`) để tạo phụ đề gốc | `POST /transcribe-url` | Chỉ khi trang web **không có sẵn phụ đề**. Nếu đã có phụ đề YouTube hoặc nạp file `.srt`/`.vtt` thì không cần bật |
 
+## Chọn ASR Engine và Prefetch Audio
+
+Menu ASR Engine bao gồm Companion Server; mặc định cài mới là ReazonSpeech K2 v2 WASM. Prefetch Audio tạm dừng video trong khi tải media, nhận dạng có timestamp và dịch; tiến trình và nút hủy xuất hiện trên video. Khi hủy, video đang phát trước đó được phát lại. URL media trực tiếp cần được phát hiện trước; HLS/DASH không được hỗ trợ bởi bộ giải mã offline này. Cần cấu hình API dịch hợp lệ để hoàn tất. Không coi Companion Server là đã triển khai hoặc kiểm thử đầy đủ.
+
+## Trạng thái kiểm thử Companion Server
+
+Companion Server tạm thời chưa nằm trong phạm vi E2E. Client hỗ trợ endpoint `POST /transcribe-url` tại URL cấu hình (mặc định `http://127.0.0.1:8000`); repository hiện không đóng gói server FastAPI. Nếu không có server lắng nghe, lựa chọn Companion sẽ báo lỗi kết nối. Không coi luồng này là đã PASS; cần triển khai và kiểm thử riêng khi có server. Ưu tiên kiểm thử các engine ASR chạy trong extension.
+
 ## Cấu hình chi tiết trong Popup
 
 Mở popup extension → **Cài đặt API dịch & Companion Server**:

@@ -63,14 +63,23 @@
           <span id="asrStatusBadge" class="badge neutral">Chưa tải</span>
         </div>
         <select id="asrEngine" class="select-input">
+          <option value="wasm-reazonspeech-k2-v2">ReazonSpeech K2 v2 (sherpa-onnx WASM + Silero VAD)</option>
           <option value="webgpu-kotoba-v2.2">Kotoba-Whisper v2.2 (WebGPU — Chuẩn Nhật)</option>
           <option value="webgpu-whisper-large-v3-turbo">Whisper Large v3 Turbo (WebGPU — Đa ngôn ngữ)</option>
           <option value="webgpu-whisper-small">Whisper Small (WebGPU/WASM — Cân bằng)</option>
           <option value="webgpu-whisper-base">Whisper Base (WebGPU/WASM — Nhanh/Nhẹ)</option>
-          <option value="wasm-reazonspeech-k2-v2">ReazonSpeech K2 v2 (sherpa-onnx WASM + Silero VAD)</option>
           <option value="groq-whisper-turbo">Groq Whisper v3 Turbo (API miễn phí)</option>
           <option value="companion-local">Companion Server (FastAPI local)</option>
         </select>
+        <label class="inline-setting">
+          <span>Prefetch ahead</span>
+          <select id="prefetchWindowSec" class="select-input">
+            <option value="30">30 giây</option>
+            <option value="60">60 giây</option>
+            <option value="90">90 giây</option>
+            <option value="120">120 giây</option>
+          </select>
+        </label>
         <div class="btn-grid">
           <button id="btnStartTabAsr" type="button" class="btn accent">Nghe tab (Realtime)</button>
           <button id="btnStopTabAsr" type="button" class="btn secondary">Dừng nghe tab</button>
@@ -87,7 +96,7 @@
       </div>
 
       <div class="btn-grid">
-        <button id="btnCompanion" type="button" class="btn secondary">Pre-load (Server)</button>
+        <button id="btnPrefetchAudio" type="button" class="btn primary">Prefetch Audio</button>
         <button id="btnRetry" type="button" class="btn secondary">Thử dịch lại</button>
       </div>
     </section>
@@ -95,6 +104,29 @@
     <details class="settings">
       <summary>Cài đặt dịch, Furigana &amp; Giao diện</summary>
       <div class="settings-body">
+        <label>
+          <span>Bộ dịch mặc định / provider dự phòng</span>
+          <select id="translateProvider" class="select-input">
+            <option value="browser">Trình duyệt Chrome / Edge (mặc định)</option>
+            <option value="openai-compatible">OpenAI-compatible (tùy chỉnh)</option>
+            <option value="openai">OpenAI</option>
+            <option value="groq">Groq</option>
+            <option value="gemini">Google Gemini (OpenAI-compatible)</option>
+            <option value="local">Ollama (OpenAI-compatible)</option>
+            <option value="lmstudio">LM Studio (OpenAI-compatible)</option>
+          </select>
+        </label>
+        <label>
+          <input id="translateBrowserFallback" type="checkbox" />
+          Ưu tiên dịch trình duyệt trước provider dự phòng
+        </label>
+        <div class="btn-grid">
+          <button id="btnPrepareBrowserTranslator" type="button" class="btn secondary">Tải gói dịch offline Nhật → Việt</button>
+        </div>
+        <p id="browserTranslatorStatus" role="status">Chưa kiểm tra Translator API.</p>
+        <label for="translateFallbacks">Fallback theo thứ tự (JSON, tối đa 4)</label>
+        <textarea id="translateFallbacks" rows="4" placeholder='[{"translateProvider":"local","apiBaseUrl":"http://127.0.0.1:11434/v1","modelName":"qwen2.5:7b","apiKey":""}]'></textarea>
+        <p id="translateProviderHint">Ưu tiên Translator API cục bộ. Nếu trình duyệt hỗ trợ, bấm tải gói ngôn ngữ lần đầu; nếu không khả dụng, dùng provider dự phòng đã cấu hình.</p>
         <label>
           <span>OpenAI-compatible Base URL</span>
           <input id="apiBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
@@ -110,6 +142,10 @@
         <label>
           <span>Groq API Key (tùy chọn cho ASR cloud)</span>
           <input id="groqApiKey" type="password" placeholder="gsk_..." />
+        </label>
+        <label>
+          <span>Groq-compatible ASR Base URL</span>
+          <input id="groqBaseUrl" type="text" placeholder="https://api.groq.com/openai/v1" />
         </label>
         <label>
           <span>Companion Server URL</span>

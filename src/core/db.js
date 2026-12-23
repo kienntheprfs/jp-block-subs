@@ -44,7 +44,7 @@
     return `${videoKey}::${safeModel}`;
   }
 
-  async function loadVideoTranslations(videoKey, modelName) {
+  async function loadVideoTranslations(videoKey, modelName, blocks) {
     const map = new Map();
     if (!videoKey) return map;
     const videoModelKey = makeVideoModelKey(videoKey, modelName);
@@ -58,7 +58,7 @@
         req.onsuccess = () => {
           const rows = req.result || [];
           for (const row of rows) {
-            if (typeof row.blockId === "number" && row.viText) {
+            if (typeof row.blockId === "number" && row.viText && (!blocks || (row.jpText && blocks[row.blockId]?.jpText === row.jpText))) {
               map.set(row.blockId, row.viText);
             }
           }
@@ -71,7 +71,7 @@
     }
   }
 
-  async function saveTranslation(videoKey, blockId, viText, modelName) {
+  async function saveTranslation(videoKey, blockId, viText, modelName, jpText) {
     if (!videoKey || !viText) return;
     if (String(viText).startsWith("[Chưa đặt API Key]")) return;
     const safeModel = String(modelName || "default").trim() || "default";
@@ -85,6 +85,7 @@
         videoKey,
         blockId,
         viText,
+        jpText,
         modelName: safeModel,
         updatedAt: Date.now(),
       });

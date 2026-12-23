@@ -7,6 +7,10 @@
   const SUB_URL_RE = /(\.vtt|\.srt|\.ass|\.ssa|\.dfxp|\.ttml|timedtext|subtitles?|captions?|transcript)/i;
   const MEDIA_URL_RE = /(\.m3u8|\.mpd|\.mp4|\.webm)(\?|$)/i;
 
+  function isPlaylistType(value) {
+    return /^(?:application\/(?:vnd\.apple\.mpegurl|x-mpegurl)|audio\/(?:mpegurl|x-mpegurl))(?:\s*;|\s*$)/i.test(value || "");
+  }
+
   function emit(type, payload) {
     try {
       window.postMessage(
@@ -41,8 +45,8 @@
       const res = await origFetch.apply(this, args);
       try {
         const reqUrl = typeof args[0] === "string" ? args[0] : args[0] && args[0].url ? args[0].url : "";
-        if (MEDIA_URL_RE.test(reqUrl)) {
-          emit("MEDIA_URL", { url: reqUrl });
+        if (MEDIA_URL_RE.test(reqUrl) || (res.ok && isPlaylistType(res.headers.get("content-type")))) {
+          emit("MEDIA_URL", { url: res.url || reqUrl });
         }
         if (SUB_URL_RE.test(reqUrl) && res.ok) {
           const clone = res.clone();
@@ -76,8 +80,14 @@
     if (MEDIA_URL_RE.test(url)) {
       emit("MEDIA_URL", { url });
     }
-    if (SUB_URL_RE.test(url)) {
+    if (SUB_URL_RE.test(url) || !MEDIA_URL_RE.test(url)) {
       this.addEventListener("load", function () {
+        try {
+          if (this.status >= 200 && this.status < 300 && isPlaylistType(this.getResponseHeader("content-type"))) {
+            emit("MEDIA_URL", { url: this.responseURL || url });
+          }
+        } catch { /* response headers unavailable */ }
+        if (!SUB_URL_RE.test(url)) return;
         try {
           if (this.status >= 200 && this.status < 300) {
             const text = typeof this.responseText === "string" ? this.responseText : "";

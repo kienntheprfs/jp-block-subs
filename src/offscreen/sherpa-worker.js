@@ -29,6 +29,8 @@ let recognizer = null;
 let vad = null;
 let pcmAccumulator = new Float32Array(0);
 let isInitialized = false;
+let modelInitPromise = null;
+let runtimeScriptsLoaded = false;
 
 function emitStatus(status, extra = {}) {
   self.postMessage({
@@ -158,6 +160,20 @@ async function ensureSherpaModel(customFiles) {
   if (isInitialized && recognizer && vad) {
     return { modelId: "reazonspeech-k2-v2", device: "wasm" };
   }
+  // Realtime chunks can arrive while model initialization is pending.
+  // Share one promise so importScripts() is never re-entered in this worker.
+  if (modelInitPromise) return modelInitPromise;
+  modelInitPromise = initializeSherpaModel(customFiles).catch(error => {
+    modelInitPromise = null;
+    throw error;
+  });
+  return modelInitPromise;
+}
+
+async function initializeSherpaModel(customFiles) {
+  if (isInitialized && recognizer && vad) {
+    return { modelId: "reazonspeech-k2-v2", device: "wasm" };
+  }
 
   const modelFiles = { ...DEFAULT_MODEL_FILES, ...(customFiles || {}) };
 
@@ -194,12 +210,13 @@ async function ensureSherpaModel(customFiles) {
       };
     });
 
-    if (typeof self.importScripts === "function") {
+    if (!runtimeScriptsLoaded && typeof self.importScripts === "function") {
       self.importScripts(
         `${SHERPA_BASE_URL}sherpa-onnx-asr.js`,
         `${SHERPA_BASE_URL}sherpa-onnx-vad.js`,
         `${SHERPA_BASE_URL}sherpa-onnx-wasm-main-vad-asr.js`
       );
+      runtimeScriptsLoaded = true;
     }
 
     if (typeof self.createSherpaOnnxModule === "function") {
@@ -265,10 +282,12 @@ async function ensureSherpaModel(customFiles) {
   const vadConfig = {
     sileroVad: {
       model: "/models/silero_vad.onnx",
-      threshold: 0.5,
-      minSilenceDuration: 0.5,
-      minSpeechDuration: 0.25,
-      maxSpeechDuration: 20,
+      // Lower threshold/minimum duration to retain quiet Japanese mora and
+      // short interjections; longer silence avoids splitting mid-sentence.
+      threshold: 0.38,
+      minSilenceDuration: 0.8,
+      minSpeechDuration: 0.12,
+      maxSpeechDuration: 24,
       windowSize: VAD_WINDOW_SIZE,
     },
     sampleRate: 16000,
@@ -293,7 +312,7 @@ async function ensureSherpaModel(customFiles) {
   return { modelId: "reazonspeech-k2-v2", device: "wasm" };
 }
 
-function processPcmWithVad(incomingPcm16k, streamOffsetSec) {
+function processPcmWithVad(incomingPcm16k, streamOffsetSec, finalize = false) {
   const merged = new Float32Array(pcmAccumulator.length + incomingPcm16k.length);
   merged.set(pcmAccumulator, 0);
   merged.set(incomingPcm16k, pcmAccumulator.length);
@@ -322,8 +341,9 @@ function processPcmWithVad(incomingPcm16k, streamOffsetSec) {
       const samples = segment.samples;
       if (!samples || samples.length === 0 || segment.start < 0) continue;
 
-      // segment.start is absolute within this capture's VAD stream.
-      // Add only the video's position when capture began (not the per-chunk offset).
+      // segment.start is absolute within the VAD stream. The stream is reset
+      // after each finalized capture, so add only that capture's video offset
+      // (never the current transport-chunk offset).
       const startSec = (Number(streamOffsetSec) || 0) + segment.start / 16000;
       const endSec = Math.max(startSec + 0.3, startSec + samples.length / 16000);
 
@@ -349,15 +369,24 @@ function processPcmWithVad(incomingPcm16k, streamOffsetSec) {
     drainSegments();
   }
 
-  // Silero may keep the trailing speech region open until enough silence is
-  // observed. Finalize it at the end of each captured chunk so it is not
-  // silently stranded in the detector when the next chunk arrives.
-  if (typeof vad.flush === "function") {
+  // Keep VAD state continuous across normal transport chunks. Flushing every
+  // 8 seconds forces a false endpoint and can cut words at the chunk boundary.
+  // Pad only the final <32ms tail, then flush once when capture is stopped.
+  if (finalize && readPos < merged.length) {
+    const tail = new Float32Array(VAD_WINDOW_SIZE);
+    tail.set(merged.subarray(readPos));
+    vad.acceptWaveform(tail);
+    readPos = merged.length;
+  }
+  pcmAccumulator = merged.slice(readPos);
+
+  if (finalize && typeof vad.flush === "function") {
     vad.flush();
     drainSegments();
+    // The legacy detector-wide API keeps its absolute sample timeline until
+    // reset(). Reset only after draining so the next capture starts at sample 0.
+    vad.reset();
   }
-
-  pcmAccumulator = merged.slice(readPos);
   return {
     cues,
     diagnostics: {
@@ -401,6 +430,7 @@ self.addEventListener("message", async (event) => {
       vad = null;
       pcmAccumulator = new Float32Array(0);
       isInitialized = false;
+      modelInitPromise = null;
       if (typeof caches !== "undefined") {
         await caches.delete(CACHE_NAME);
       }
@@ -434,12 +464,13 @@ self.addEventListener("message", async (event) => {
       });
 
       const streamStartOffsetSec = Number(msg.streamStartOffsetSec) || 0;
-      const { cues, diagnostics } = processPcmWithVad(pcm, streamStartOffsetSec);
+      const { cues, diagnostics } = processPcmWithVad(pcm, streamStartOffsetSec, Boolean(msg.finalize));
       const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
 
-      if (cues.length > 0) {
+      if (cues.length > 0 || msg.requestId) {
         self.postMessage({
-          type: "ASR_CUES",
+          type: msg.requestId ? "PREFETCH_RESULT" : "ASR_CUES",
+          requestId: msg.requestId,
           tabId: msg.tabId,
           modelKey: msg.modelKey,
           cues,
@@ -454,6 +485,7 @@ self.addEventListener("message", async (event) => {
         diagnostics,
       });
     } catch (err) {
+      if (msg.requestId) self.postMessage({ type: "PREFETCH_RESULT", requestId: msg.requestId, error: err?.message || String(err) });
       emitStatus("error", {
         device: "wasm",
         progress: 0,

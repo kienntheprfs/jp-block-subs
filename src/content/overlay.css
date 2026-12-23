@@ -110,6 +110,12 @@
   font-size: 13px;
 }
 
+#jp-block-subs-host .vi-line.error {
+  color: #fca5a5;
+  font-size: 13px;
+  cursor: help;
+}
+
 #jp-block-subs-host .jp-sub-controls {
   display: flex;
   flex-wrap: wrap;
@@ -342,4 +348,32 @@
   line-height: 1.4;
   margin-top: 2px;
   user-select: text;
+}
+
+#jp-block-subs-host .jp-prefetch-panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2147483647;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(340px, 90%);
+  padding: 12px 16px;
+  border: 1px solid #64748b;
+  border-radius: 10px;
+  background: #172033;
+  color: #fff;
+  font: 14px/1.4 system-ui, sans-serif;
+  box-shadow: 0 4px 18px #0008;
+}
+#jp-block-subs-host .jp-prefetch-panel button {
+  align-self: flex-end;
+  color: white;
+  background: #475569;
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 12px;
+  cursor: pointer;
 }

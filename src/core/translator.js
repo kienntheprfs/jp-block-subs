@@ -15,15 +15,17 @@
       this.batchSize = 8;
       this.prefetchAhead = 32;
       this.pausedOnError = false;
+      this.metrics = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, latencyMs: 0 };
     }
 
-    setBlocks(blocks, cachedMap) {
+    setBlocks(blocks, cachedMap, preserveMetrics = false) {
       this.generation += 1;
       this.blocks = blocks || [];
       this.cache = cachedMap instanceof Map ? new Map(cachedMap) : new Map();
       this.inFlight.clear();
       this.anchorIndex = 0;
       this.pausedOnError = false;
+      if (!preserveMetrics) this.metrics = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, latencyMs: 0 };
       this.pump();
     }
 
@@ -82,7 +84,7 @@
         while (this.generation === myGen) {
           const ids = this.pickNextBatch();
           if (ids.length === 0) {
-            this.onStatus({ state: "done", translated: this.cache.size, total: this.blocks.length });
+            this.onStatus({ state: "done", translated: this.cache.size, total: this.blocks.length, metrics: { ...this.metrics } });
             break;
           }
 
@@ -97,6 +99,7 @@
             state: "translating",
             translated: this.cache.size,
             total: this.blocks.length,
+            metrics: { ...this.metrics },
           });
 
           try {
@@ -106,11 +109,22 @@
             const translations = Array.isArray(result) ? result : result && result.translations;
             const mode = Array.isArray(result) ? "openai-compatible" : (result && result.mode) || "openai-compatible";
             const modelName = Array.isArray(result) ? "configured" : (result && result.modelName) || "configured";
+            if (!Array.isArray(result)) {
+              this.metrics.requests += 1;
+              this.metrics.inputTokens += Number(result.usage?.inputTokens) || 0;
+              this.metrics.outputTokens += Number(result.usage?.outputTokens) || 0;
+              this.metrics.totalTokens += Number(result.usage?.totalTokens) || 0;
+              this.metrics.latencyMs += Number(result.latencyMs) || 0;
+            }
 
             if (!Array.isArray(translations)) {
               throw new Error("Invalid translation response format");
             }
 
+            if (mode === "placeholder") throw new Error(result.warning || "Chưa có bộ dịch khả dụng");
+            if (translations.length !== ids.length || translations.some(v => typeof v !== "string" || !v.trim())) {
+              throw new Error("Bản dịch thiếu hoặc rỗng; hãy thử lại");
+            }
             ids.forEach((id, idx) => {
               const vi = typeof translations[idx] === "string" ? translations[idx].trim() : "";
               if (vi) {
@@ -119,6 +133,7 @@
               }
             });
           } catch (err) {
+            if (this.generation !== myGen) break;
             console.warn("[JP-Sub] Batch translate failed:", err);
             this.pausedOnError = true;
             this.onStatus({
@@ -126,6 +141,7 @@
               message: err && err.message ? err.message : "Translation error",
               translated: this.cache.size,
               total: this.blocks.length,
+              metrics: { ...this.metrics },
             });
             break;
           } finally {
@@ -134,6 +150,8 @@
         }
       } finally {
         this.isRunning = false;
+        // A new set of blocks may have arrived while an old batch was in flight.
+        if (this.generation !== myGen && !this.pausedOnError) this.pump();
       }
     }
   }
